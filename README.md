@@ -1,6 +1,6 @@
 # rector-replace-call-user-func-with-literal-callee-by-direct-call
 
-A Rector rule that replaces `call_user_func()` with a direct call when its callee is a literal naming a function.
+A Rector rule that replaces `call_user_func()` and `call_user_func_array()` with a direct call when the callee is a literal naming a function.
 
 ## Installation
 
@@ -30,17 +30,27 @@ It replaces a call of PHP's `call_user_func()` whose first argument is a string 
 +\strlen($s);
 ```
 
+`call_user_func_array()` becomes a call with the array unpacked, or, for an array literal of values alone, with each value as an argument. A string key becomes a named argument either way:
+
+```php
+-call_user_func_array('strlen', $args);
++\strlen(...$args);
+-call_user_func_array('str_repeat', [$s, $times]);
++\str_repeat($s, $times);
+```
+
 A string callable always names its function fully qualified, so the call does too: in a namespace with its own `strlen()`, `call_user_func('strlen', $s)` calls PHP's, and so does `\strlen($s)`, where `strlen($s)` would call the namespace's.
 
 It leaves alone:
 
 - a callee that isn't a string literal, such as a variable;
 - a string naming no function PHPStan knows of, or with an empty part (`'\\\\strlen'`);
-- a named or unpacked argument;
+- a named or unpacked argument, and a `call_user_func_array()` with other than two arguments;
+- a `call_user_func_array()` whose arguments PHPStan doesn't know to be an array: a direct call would unpack a `Traversable` that `call_user_func_array()` refuses;
 - a function with a by-reference parameter (`call_user_func()` passes it a copy, with a warning), one that returns by reference, or one marked `#[\NoDiscard]` (a direct call warns where its result is dropped);
 - a function PHPStan gives several signatures, such as `max()`, since it can't say which PHP checks the arguments against;
 - `compact()`, `extract()`, `func_get_arg()`, `func_get_args()`, `func_num_args()` and `get_defined_vars()`, which throw an `Error` when called through `call_user_func()`, and `assert()`, whose `AssertionError` names its condition only when called directly;
-- an argument whose type PHPStan can't show its parameter's native type takes under strict types (an int may go to a float). An unqualified `call_user_func()` in a namespace passes its arguments as PHP's own functions do, coercing them even in a file that declares `strict_types=1`, where a direct call would throw a `TypeError`;
+- an argument whose type PHPStan can't show its parameter's native type takes under strict types (an int may go to a float), and an unpacked array whose values not every parameter takes. An unqualified `call_user_func()` in a namespace passes its arguments as PHP's own functions do, coercing them even in a file that declares `strict_types=1`, where a direct call would throw a `TypeError`;
 - a namespace's own function named `call_user_func`, and a call through a variable holding its name.
 
 ## Development

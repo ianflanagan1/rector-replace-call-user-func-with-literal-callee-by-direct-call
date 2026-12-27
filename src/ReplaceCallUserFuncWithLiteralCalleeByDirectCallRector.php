@@ -8,11 +8,13 @@ use Override;
 use PhpParser\Node;
 use PhpParser\Node\Arg;
 use PhpParser\Node\Expr;
+use PhpParser\Node\Expr\Array_;
 use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Name;
 use PhpParser\Node\Name\FullyQualified;
 use PhpParser\Node\Scalar\String_;
 use PHPStan\Analyser\Scope;
+use PHPStan\Reflection\ExtendedParameterReflection;
 use PHPStan\Reflection\ExtendedParametersAcceptor;
 use PHPStan\Reflection\FunctionReflection;
 use PHPStan\Reflection\ReflectionProvider;
@@ -95,35 +97,71 @@ final class ReplaceCallUserFuncWithLiteralCalleeByDirectCallRector extends Abstr
             !$node->name instanceof Name
             || $node->isFirstClassCallable()
             || !$scope instanceof Scope
-            || strtolower($this->reflectionProvider->resolveFunctionName($node->name, $scope) ?? '') !== 'call_user_func'
         ) {
             return null;
         }
 
-        $arguments = $node->getArgs();
+        $caller = strtolower($this->reflectionProvider->resolveFunctionName($node->name, $scope) ?? '');
 
-        foreach ($arguments as $argument) {
+        if ($caller !== 'call_user_func' && $caller !== 'call_user_func_array') {
+            return null;
+        }
+
+        foreach ($node->getArgs() as $argument) {
             if ($argument->name !== null || $argument->unpack) {
                 return null;
             }
         }
 
-        $callee = array_shift($arguments);
+        $callee = $node->getArgs()[0] ?? null;
+        $arguments = array_slice($node->getArgs(), 1);
         $function = $callee === null ? null : $this->functionNamedBy($callee->value);
         $signature = $function === null ? null : self::signatureOf($function);
+        $arguments = $caller === 'call_user_func' ? $arguments : self::argumentsHeldBy($arguments);
 
         if (
             $function === null
             || $signature === null
-            || !self::acceptsWithoutCoercion($signature, array_map(
-                static fn (Arg $argument): Type => $scope->getType($argument->value),
-                $arguments,
-            ))
+            || $arguments === null
+            || !self::takesWithoutCoercion($signature, $arguments, $scope)
         ) {
             return null;
         }
 
         return new FuncCall(new FullyQualified($function->getName()), $arguments);
+    }
+
+    /**
+     * The arguments of a direct call that passes what the one argument of call_user_func_array() after
+     * its callee holds: each element of an array literal of values alone, else that argument unpacked
+     *
+     * @param array<Arg> $arguments
+     *
+     * @return list<Arg>|null
+     */
+    private static function argumentsHeldBy(array $arguments): ?array
+    {
+        if (count($arguments) !== 1) {
+            return null;
+        }
+
+        $array = $arguments[0]->value;
+
+        if (!$array instanceof Array_) {
+            return [new Arg($array, unpack: true)];
+        }
+
+        $held = [];
+
+        foreach ($array->items as $item) {
+            if ($item->key !== null || $item->byRef || $item->unpack) {
+                return [new Arg($array, unpack: true)];
+            }
+
+            $held[] = new Arg($item->value);
+        }
+
+        return $held;
     }
 
     /**
@@ -154,22 +192,54 @@ final class ReplaceCallUserFuncWithLiteralCalleeByDirectCallRector extends Abstr
     }
 
     /**
-     * Whether each argument, of the type in $types at its position, is one its parameter's native type
-     * takes with strict types, so that no call coerces it: an unqualified call_user_func() in a namespace
-     * passes its arguments as PHP's own functions do, coercing them even under strict types
+     * Whether each of $arguments is one its parameter's native type takes under strict types, so that no
+     * call coerces it: an unqualified call_user_func() in a namespace passes its arguments as PHP's own
+     * functions do, coercing them even under strict types. An unpacked argument must be an array whose
+     * every value each parameter takes.
      *
-     * @param array<int, Type> $types the type of each argument, by position
+     * @param array<Arg> $arguments
      */
-    private static function acceptsWithoutCoercion(ExtendedParametersAcceptor $signature, array $types): bool
+    private static function takesWithoutCoercion(ExtendedParametersAcceptor $signature, array $arguments, Scope $scope): bool
     {
         $parameters = $signature->getParameters();
         $last = $parameters === [] ? null : $parameters[array_key_last($parameters)];
         $variadic = $last?->isVariadic() === true ? $last : null;
 
-        foreach ($types as $position => $type) {
-            $parameter = $parameters[$position] ?? $variadic;
+        $position = 0;
 
-            if ($parameter !== null && !self::takesWithStrictTypes($parameter->getNativeType(), $type)) {
+        foreach ($arguments as $argument) {
+            $type = $scope->getType($argument->value);
+
+            if ($argument->unpack) {
+                if (!self::eachTakesTheValuesOf($parameters, $type)) {
+                    return false;
+                }
+            } else {
+                $parameter = $parameters[$position++] ?? $variadic;
+
+                if ($parameter !== null && !self::takesWithStrictTypes($parameter->getNativeType(), $type)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether $type is an array and each of $parameters takes every value it holds, whichever parameter
+     * PHP passes it to
+     *
+     * @param list<ExtendedParameterReflection> $parameters
+     */
+    private static function eachTakesTheValuesOf(array $parameters, Type $type): bool
+    {
+        if (!$type->isArray()->yes()) {
+            return false;
+        }
+
+        foreach ($parameters as $parameter) {
+            if (!self::takesWithStrictTypes($parameter->getNativeType(), $type->getIterableValueType())) {
                 return false;
             }
         }
