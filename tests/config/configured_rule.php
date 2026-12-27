@@ -6,4 +6,6 @@ use IanFlanagan\RectorRules\ReplaceCallUserFuncWithLiteralCalleeByDirectCall\Rep
 use Rector\Config\RectorConfig;
 
 return RectorConfig::configure()
+    // Gives a class an alias, for the fixture that names a class by its alias
+    ->withBootstrapFiles([__DIR__ . '/bootstrap.php'])
     ->withRules([ReplaceCallUserFuncWithLiteralCalleeByDirectCallRector::class]);

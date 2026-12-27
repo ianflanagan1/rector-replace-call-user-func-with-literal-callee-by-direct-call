@@ -1,6 +1,6 @@
 # rector-replace-call-user-func-with-literal-callee-by-direct-call
 
-A Rector rule that replaces `call_user_func()` and `call_user_func_array()` with a direct call when the callee is a literal naming a function.
+A Rector rule that replaces `call_user_func()` and `call_user_func_array()` with a direct call when the callee is a literal naming a function or a static method.
 
 ## Installation
 
@@ -21,13 +21,15 @@ Requires PHP 8.3+ and Rector 2.8+.
 
 ## What it changes
 
-It replaces a call of PHP's `call_user_func()` whose first argument is a string naming a function by a direct call of that function, written by its fully qualified name:
+It replaces a call of PHP's `call_user_func()` whose first argument is a literal naming a function or a static method by a direct call of it, written by its fully qualified name. The literal may be a string (`'strlen'`, `'App\Helper::shout'`, each with or without one leading backslash) or a pair of a class and a method name (`[Helper::class, 'shout']`, `['App\Helper', 'shout']`):
 
 ```php
  namespace App;
 
 -call_user_func('strlen', $s);
 +\strlen($s);
+-call_user_func([Helper::class, 'shout'], $s);
++\App\Helper::shout($s);
 ```
 
 `call_user_func_array()` becomes a call with the array unpacked, or, for an array literal of values alone, with each value as an argument. A string key becomes a named argument either way:
@@ -39,12 +41,16 @@ It replaces a call of PHP's `call_user_func()` whose first argument is a string 
 +\str_repeat($s, $times);
 ```
 
-A string callable always names its function fully qualified, so the call does too: in a namespace with its own `strlen()`, `call_user_func('strlen', $s)` calls PHP's, and so does `\strlen($s)`, where `strlen($s)` would call the namespace's.
+A string callable always names its function or class fully qualified, so the call does too: in a namespace with its own `strlen()`, `call_user_func('strlen', $s)` calls PHP's, and so does `\strlen($s)`, where `strlen($s)` would call the namespace's; and in namespace `App`, `call_user_func('Helper::shout', $s)` calls the global `\Helper::shout()`, never `App\Helper::shout()`. A static method is called on the class the literal names, even where it inherits the method, so `static` in it means the same class.
 
 It leaves alone:
 
 - a callee that isn't a string literal, such as a variable;
-- a string naming no function PHPStan knows of, or with an empty part (`'\\\\strlen'`);
+- a string naming no function or class PHPStan knows of, or a malformed one: with an empty part (two leading backslashes, `'::shout'`), or a method name holding `::` (`'A::b::c'`, `[A::class, 'parent::m']`);
+- a class named by an alias, which PHPStan resolves to another name;
+- a method that isn't declared in the class (one that `__callStatic()` answers, or a `@method` tag), isn't static (through `call_user_func()` that is a `TypeError`), is abstract, or can't be called from where the call is (a private method from outside its class);
+- a class named relative to the scope: `'self::m'`, `'parent::m'`, `'static::m'`, `[self::class, 'm']`, `[static::class, 'm']`, `[parent::class, 'm']`;
+- a pair of an object and a method name (`[$this, 'm']`), which Rector's `CallUserFuncToMethodCallRector` replaces, and a pair with keys, references, unpacked items, or anything but a class and a method name literal;
 - a named or unpacked argument, and a `call_user_func_array()` with other than two arguments;
 - a `call_user_func_array()` whose arguments PHPStan doesn't know to be an array: a direct call would unpack a `Traversable` that `call_user_func_array()` refuses;
 - a function with a by-reference parameter (`call_user_func()` passes it a copy, with a warning), one that returns by reference, or one marked `#[\NoDiscard]` (a direct call warns where its result is dropped);

@@ -9,11 +9,15 @@ use PhpParser\Node;
 use PhpParser\Node\Arg;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\Array_;
+use PhpParser\Node\Expr\ClassConstFetch;
 use PhpParser\Node\Expr\FuncCall;
+use PhpParser\Node\Expr\StaticCall;
+use PhpParser\Node\Identifier;
 use PhpParser\Node\Name;
 use PhpParser\Node\Name\FullyQualified;
 use PhpParser\Node\Scalar\String_;
 use PHPStan\Analyser\Scope;
+use PHPStan\Reflection\ExtendedMethodReflection;
 use PHPStan\Reflection\ExtendedParameterReflection;
 use PHPStan\Reflection\ExtendedParametersAcceptor;
 use PHPStan\Reflection\FunctionReflection;
@@ -115,12 +119,12 @@ final class ReplaceCallUserFuncWithLiteralCalleeByDirectCallRector extends Abstr
 
         $callee = $node->getArgs()[0] ?? null;
         $arguments = array_slice($node->getArgs(), 1);
-        $function = $callee === null ? null : $this->functionNamedBy($callee->value);
-        $signature = $function === null ? null : self::signatureOf($function);
+        $target = $callee === null ? null : $this->calleeNamedBy($callee->value, $scope);
+        $signature = $target === null ? null : self::signatureOf($target instanceof StaticMethod ? $target->method : $target);
         $arguments = $caller === 'call_user_func' ? $arguments : self::argumentsHeldBy($arguments);
 
         if (
-            $function === null
+            $target === null
             || $signature === null
             || $arguments === null
             || !self::takesWithoutCoercion($signature, $arguments, $scope)
@@ -128,7 +132,13 @@ final class ReplaceCallUserFuncWithLiteralCalleeByDirectCallRector extends Abstr
             return null;
         }
 
-        return new FuncCall(new FullyQualified($function->getName()), $arguments);
+        return $target instanceof FunctionReflection
+            ? new FuncCall(new FullyQualified($target->getName()), $arguments)
+            : new StaticCall(
+                new FullyQualified($target->class->getName()),
+                new Identifier($target->method->getName()),
+                $arguments,
+            );
     }
 
     /**
@@ -165,12 +175,12 @@ final class ReplaceCallUserFuncWithLiteralCalleeByDirectCallRector extends Abstr
     }
 
     /**
-     * The signature of $function, or null where calling it directly could act otherwise than calling it
+     * The signature of $function, a function or a method, or null where calling it directly could act otherwise than calling it
      * through call_user_func(): where PHP picks one of several, where a parameter takes a reference
      * (call_user_func() passes a copy), where it returns a reference, or where PHP warns when its result
      * is dropped (#[\NoDiscard])
      */
-    private static function signatureOf(FunctionReflection $function): ?ExtendedParametersAcceptor
+    private static function signatureOf(FunctionReflection|ExtendedMethodReflection $function): ?ExtendedParametersAcceptor
     {
         $variants = $function->getVariants();
 
@@ -261,33 +271,153 @@ final class ReplaceCallUserFuncWithLiteralCalleeByDirectCallRector extends Abstr
     }
 
     /**
-     * The function that $callee names, or null where it isn't a string naming one that PHP would call
-     * the same way directly
+     * The function or static method that $callee names, or null where it isn't a literal naming one that
+     * PHP would call the same way directly from $scope
      */
-    private function functionNamedBy(Expr $callee): ?FunctionReflection
+    private function calleeNamedBy(Expr $callee, Scope $scope): FunctionReflection|StaticMethod|null
     {
+        if ($callee instanceof Array_) {
+            return $this->methodNamedByPair($callee, $scope);
+        }
+
         if (!$callee instanceof String_) {
             return null;
         }
 
-        // A callable string may start with one backslash, as a fully qualified name does
-        $value = str_starts_with($callee->value, '\\') ? substr($callee->value, 1) : $callee->value;
+        $value = self::withoutLeadingBackslash($callee->value);
 
-        // PHP finds no function whose name has an empty part, where PHPStan would skip it
-        if (in_array('', explode('\\', $value), true)) {
+        if (str_contains($value, '::')) {
+            [$class, $method] = explode('::', $value, 2);
+
+            return $this->staticMethodNamed($class, $method, $scope);
+        }
+
+        return $this->functionNamed($value);
+    }
+
+    /**
+     * The static method that a literal pair names, such as `[Helper::class, 'shout']` or
+     * `['App\Helper', 'shout']`, or null where it names none
+     */
+    private function methodNamedByPair(Array_ $pair, Scope $scope): ?StaticMethod
+    {
+        if (count($pair->items) !== 2) {
             return null;
         }
 
-        $name = new FullyQualified($value);
-
-        if (!$this->reflectionProvider->hasFunction($name, null)) {
-            return null;
+        foreach ($pair->items as $item) {
+            if ($item->key !== null || $item->byRef || $item->unpack) {
+                return null;
+            }
         }
 
-        $function = $this->reflectionProvider->getFunction($name, null);
+        $class = $this->classNamedBy($pair->items[0]->value);
+        $method = $pair->items[1]->value;
 
-        return in_array($function->getName(), self::FUNCTIONS_THAT_ACT_OTHERWISE_WHEN_CALLED_DYNAMICALLY, true)
+        return $class === null || !$method instanceof String_
             ? null
-            : $function;
+            : $this->staticMethodNamed($class, $method->value, $scope);
+    }
+
+    /**
+     * The class name that $class holds: a string, or `X::class` for a class named outright, since
+     * `self::class`, `static::class` and `parent::class` name a class relative to the scope
+     */
+    private function classNamedBy(Expr $class): ?string
+    {
+        if ($class instanceof String_) {
+            return self::withoutLeadingBackslash($class->value);
+        }
+
+        if (
+            !$class instanceof ClassConstFetch
+            || !$class->class instanceof Name
+            || $class->class->isSpecialClassName()
+            || !$this->isName($class->name, 'class')
+        ) {
+            return null;
+        }
+
+        return $this->getName($class->class);
+    }
+
+    /**
+     * The static method named $method of the class named $class, or null where there is none that is
+     * declared, not abstract, and callable from $scope. A non-static method named this way throws a
+     * TypeError through call_user_func(), and an abstract one an Error that says otherwise.
+     */
+    private function staticMethodNamed(string $class, string $method, Scope $scope): ?StaticMethod
+    {
+        if (
+            !self::isWellFormed($class)
+            || !$this->reflectionProvider->hasClass($class)
+        ) {
+            return null;
+        }
+
+        $classReflection = $this->reflectionProvider->getClass($class);
+
+        if (
+            !self::spellsTheSame($classReflection->getName(), $class)
+            || !$classReflection->hasNativeMethod($method)
+        ) {
+            return null;
+        }
+
+        $reflection = $classReflection->getNativeMethod($method);
+
+        return $reflection->isStatic()
+            && !$classReflection->getNativeReflection()->getMethod($method)->isAbstract()
+            && $scope->canCallMethod($reflection)
+            ? new StaticMethod($classReflection, $reflection)
+            : null;
+    }
+
+    /**
+     * The function named $name, or null where there is none that PHP would call the same way directly
+     */
+    private function functionNamed(string $name): ?FunctionReflection
+    {
+        if (!self::isWellFormed($name)) {
+            return null;
+        }
+
+        $nameNode = new FullyQualified($name);
+
+        if (!$this->reflectionProvider->hasFunction($nameNode, null)) {
+            return null;
+        }
+
+        $function = $this->reflectionProvider->getFunction($nameNode, null);
+
+        return self::spellsTheSame($function->getName(), $name)
+            && !in_array($function->getName(), self::FUNCTIONS_THAT_ACT_OTHERWISE_WHEN_CALLED_DYNAMICALLY, true)
+            ? $function
+            : null;
+    }
+
+    /**
+     * $name without the one backslash a callable string may start with, as a fully qualified name does
+     */
+    private static function withoutLeadingBackslash(string $name): string
+    {
+        return str_starts_with($name, '\\') ? substr($name, 1) : $name;
+    }
+
+    /**
+     * Whether $name has no empty part: PHP finds nothing by such a name, where PHPStan would skip the part
+     */
+    private static function isWellFormed(string $name): bool
+    {
+        return !in_array('', explode('\\', $name), true);
+    }
+
+    /**
+     * Whether PHPStan's $declared name is $written, ignoring case as PHP does: a class alias resolves to
+     * another name, which a direct call would then spell otherwise than the literal did
+     */
+    private static function spellsTheSame(string $declared, string $written): bool
+    {
+        return strtolower($declared) === strtolower($written);
     }
 }
