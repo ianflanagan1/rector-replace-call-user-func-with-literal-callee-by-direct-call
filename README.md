@@ -1,0 +1,59 @@
+# rector-replace-call-user-func-with-literal-callee-by-direct-call
+
+A Rector rule that replaces `call_user_func()` with a direct call when its callee is a literal naming a function.
+
+## Installation
+
+```sh
+composer require --dev ianflanagan1/rector-replace-call-user-func-with-literal-callee-by-direct-call
+```
+
+Then add the rule to your `rector.php`:
+
+```php
+use IanFlanagan\RectorRules\ReplaceCallUserFuncWithLiteralCalleeByDirectCall\ReplaceCallUserFuncWithLiteralCalleeByDirectCallRector;
+
+return RectorConfig::configure()
+    ->withRules([ReplaceCallUserFuncWithLiteralCalleeByDirectCallRector::class]);
+```
+
+Requires PHP 8.3+ and Rector 2.8+.
+
+## What it changes
+
+It replaces a call of PHP's `call_user_func()` whose first argument is a string naming a function by a direct call of that function, written by its fully qualified name:
+
+```php
+ namespace App;
+
+-call_user_func('strlen', $s);
++\strlen($s);
+```
+
+A string callable always names its function fully qualified, so the call does too: in a namespace with its own `strlen()`, `call_user_func('strlen', $s)` calls PHP's, and so does `\strlen($s)`, where `strlen($s)` would call the namespace's.
+
+It leaves alone:
+
+- a callee that isn't a string literal, such as a variable;
+- a string naming no function PHPStan knows of, or with an empty part (`'\\\\strlen'`);
+- a named or unpacked argument;
+- a namespace's own function named `call_user_func`, and a call through a variable holding its name.
+
+## Development
+
+The tools come from [devbox](https://www.jetify.com/devbox) and the tasks from [Task](https://taskfile.dev):
+
+```sh
+devbox run -- task setup   # once after cloning: install the Composer dependencies and turn on the git pre-commit hook
+devbox run -- task check   # Pint, PHPStan, PHPUnit and Infection, failing on any problem
+```
+
+Before each commit the hook runs `task pre-commit`, which formats with Pint, then runs PHPStan and PHPUnit; Infection runs only in `task check`. Stage everything first (`git add -A`): the hook refuses a commit that leaves changes unstaged or files untracked.
+
+To run parallel Claude Code sessions, each in its own worktree, start each with `task agent:start` from the repository root. That needs the agent-worktrees repository checked out at `~/projects/go/agent-worktrees`; the other tasks work without it.
+
+The test in `tests/` is built on Rector's `AbstractRectorTestCase` and runs every fixture in `tests/Fixture/`. Each is a `.php.inc` file holding code before the rule, then a `-----` line and the code the rule should produce; a fixture without a `-----` line holds code the rule must leave unchanged. Infection needs a coverage driver such as pcov, and fails unless the tests kill every mutant.
+
+## License
+
+MIT
