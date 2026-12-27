@@ -43,12 +43,14 @@ It replaces a call of PHP's `call_user_func()` whose first argument is a literal
 
 A string callable always names its function or class fully qualified, so the call does too: in a namespace with its own `strlen()`, `call_user_func('strlen', $s)` calls PHP's, and so does `\strlen($s)`, where `strlen($s)` would call the namespace's; and in namespace `App`, `call_user_func('Helper::shout', $s)` calls the global `\Helper::shout()`, never `App\Helper::shout()`. A static method is called on the class the literal names, even where it inherits the method, so `static` in it means the same class.
 
+Use it in place of Rector's `CallUserFuncArrayToVariadicRector`, which writes the name relative to the namespace (`call_user_func_array('strlen', $args)` in namespace `App` becomes `strlen(...$args)`, which calls `App\strlen()` where one exists) and doesn't check what the callee takes.
+
 It leaves alone:
 
-- a callee that isn't a string literal, such as a variable;
+- a callee that isn't a string or pair literal, such as a variable, even one PHPStan knows holds a callable string;
 - a string naming no function or class PHPStan knows of, or a malformed one: with an empty part (two leading backslashes, `'::shout'`), or a method name holding `::` (`'A::b::c'`, `[A::class, 'parent::m']`);
 - a class named by an alias, which PHPStan resolves to another name;
-- a method that isn't declared in the class (one that `__callStatic()` answers, or a `@method` tag), isn't static (through `call_user_func()` that is a `TypeError`), is abstract, or can't be called from where the call is (a private method from outside its class);
+- a method that neither the class nor a parent declares (one that `__callStatic()` answers, or a `@method` tag), isn't static (through `call_user_func()` that is a `TypeError`), is abstract, or can't be called from where the call is (a private method from outside its class);
 - a class named relative to the scope: `'self::m'`, `'parent::m'`, `'static::m'`, `[self::class, 'm']`, `[static::class, 'm']`, `[parent::class, 'm']`;
 - a pair of an object and a method name (`[$this, 'm']`), which Rector's `CallUserFuncToMethodCallRector` replaces, and a pair with keys, references, unpacked items, or anything but a class and a method name literal;
 - a named or unpacked argument, and a `call_user_func_array()` with other than two arguments;

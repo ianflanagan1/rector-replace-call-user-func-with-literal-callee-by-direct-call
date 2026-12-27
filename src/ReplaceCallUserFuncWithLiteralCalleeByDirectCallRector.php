@@ -33,8 +33,9 @@ use Rector\RuleDoc\Contract\DocumentedRuleInterface;
 use Rector\RuleDoc\RuleDefinition;
 
 /**
- * Replaces a call of PHP's call_user_func() whose callee is a literal naming a function by a direct
- * call of that function, by its fully qualified name.
+ * Replaces a call of PHP's call_user_func() or call_user_func_array() whose callee is a literal naming a
+ * function or a static method by a direct call of it, by its fully qualified name, where the direct call
+ * acts the same.
  */
 final class ReplaceCallUserFuncWithLiteralCalleeByDirectCallRector extends AbstractRector implements DocumentedRuleInterface
 {
@@ -62,7 +63,7 @@ final class ReplaceCallUserFuncWithLiteralCalleeByDirectCallRector extends Abstr
     #[Override]
     public function getRuleDefinition(): RuleDefinition
     {
-        return new RuleDefinition('Replace call_user_func() with a literal callee by a direct call', [
+        return new RuleDefinition('Replace call_user_func() and call_user_func_array() with a literal callee by a direct call', [
             new CodeSample(
                 <<<'CODE_SAMPLE'
                     function length(string $s): int
