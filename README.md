@@ -37,6 +37,10 @@ It leaves alone:
 - a callee that isn't a string literal, such as a variable;
 - a string naming no function PHPStan knows of, or with an empty part (`'\\\\strlen'`);
 - a named or unpacked argument;
+- a function with a by-reference parameter (`call_user_func()` passes it a copy, with a warning), one that returns by reference, or one marked `#[\NoDiscard]` (a direct call warns where its result is dropped);
+- a function PHPStan gives several signatures, such as `max()`, since it can't say which PHP checks the arguments against;
+- `compact()`, `extract()`, `func_get_arg()`, `func_get_args()`, `func_num_args()` and `get_defined_vars()`, which throw an `Error` when called through `call_user_func()`, and `assert()`, whose `AssertionError` names its condition only when called directly;
+- an argument whose type PHPStan can't show its parameter's native type takes under strict types (an int may go to a float). An unqualified `call_user_func()` in a namespace passes its arguments as PHP's own functions do, coercing them even in a file that declares `strict_types=1`, where a direct call would throw a `TypeError`;
 - a namespace's own function named `call_user_func`, and a call through a variable holding its name.
 
 ## Development
